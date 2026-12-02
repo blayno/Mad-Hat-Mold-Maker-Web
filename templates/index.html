@@ -7,17 +7,17 @@
 .chips>*{flex:1;min-width:0}
 .chips>select{flex:2}
 .chips button.selected{box-shadow:inset 0 0 0 2px currentColor;font-weight:600}
-/* Give each cutting plane its own full-width row so the numeric controls stay readable. */
-#cutPlaneControls{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:10px 0 12px}
+/* Match the standard two-column field layout used by the other settings boxes. */
+#cutPlaneControls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0 12px}
 #cutPlaneControls .cut-plane-card{display:block;min-width:0;margin:0;padding:10px;background:#171d25;border:1px solid #3a4653;border-radius:8px}
 #cutPlaneControls .cut-plane-title{display:block;margin:0 0 8px;font-size:13px;font-weight:700;color:#f0a500;letter-spacing:.02em}
-#cutPlaneControls .cut-plane-axis-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#cutPlaneControls .cut-plane-axis-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 #cutPlaneControls .cut-plane-axis{display:block;min-width:0;margin:0}
 #cutPlaneControls .cut-plane-axis .lbl{display:block;margin:0 0 5px;font-size:12px}
 #cutPlaneControls .cut-plane-value{display:flex;align-items:center;gap:6px;min-width:0;width:100%;box-sizing:border-box}
 #cutPlaneControls .cut-plane-value input{display:block;min-width:0;width:100%;height:40px;box-sizing:border-box;padding:7px 9px;font-size:16px;font-variant-numeric:tabular-nums}
 #cutPlaneControls .cut-plane-value em{flex:0 0 auto;font-size:12px}
-@media(max-width:420px){ #cutPlaneControls .cut-plane-axis-grid{gap:7px}#cutPlaneControls .cut-plane-card{padding:8px}}
+@media(max-width:420px){ #cutPlaneControls{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}#cutPlaneControls .cut-plane-axis-grid{gap:7px}#cutPlaneControls .cut-plane-card{padding:8px}}
 </style>
 <script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script></head>
 <body data-style="multi"><div class="app">
@@ -30,12 +30,14 @@
 
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="build" role="tab" aria-selected="true">Build</button>
+    <button class="tab" data-tab="materials" role="tab" aria-selected="false">Materials</button>
     <button class="tab" data-tab="preview" role="tab" aria-selected="false">Preview &amp; export</button>
     <button class="tab" data-tab="transform" role="tab" aria-selected="false">Transform</button>
   </nav>
 
   <!-- BUILD -->
   <section class="tabpage active" id="tab-build">
+    <div class="page-intro"><strong>Mould setup</strong><span>Load a model, configure the mould and generate your parts.</span></div>
     <div class="group">
       <h3>Source models</h3>
       <div id="modelInfo" class="muted">No model loaded yet.</div>
@@ -52,8 +54,10 @@
       </div>
     </div>
 
-    <div class="group">
-      <h3>Printer &amp; printability</h3>
+    <div class="group compact-group">
+      <details class="fold">
+        <summary>Printer &amp; printability</summary>
+        <div class="fold-body">
       <div class="grid2">
         <label class="field"><span class="lbl">Bed width (X)</span><span class="inp"><input id="bed_x" type="number" value="220" min="1" step="1"><em>mm</em></span></label>
         <label class="field"><span class="lbl">Bed depth (Y)</span><span class="inp"><input id="bed_y" type="number" value="220" min="1" step="1"><em>mm</em></span></label>
@@ -63,21 +67,27 @@
         <label class="field"><span class="lbl">Layer height</span><span class="inp"><input id="layer_height" type="number" value="0.2" min="0.05" max="1" step="0.05"><em>mm</em></span></label>
       </div>
       <p class="muted small">Default bed is 220 × 220 × 250 mm (Ender 3). Estimates assume a 0.4 mm nozzle and include 30% allowance for travel, walls and infill. Actual slicer times will vary.</p>
+        </div>
+      </details>
     </div>
 
     <div class="group" data-only="multi">
-      <h3>3D mould cut plane settings</h3>
-      <div class="field" style="border:1px solid #444;border-radius:8px;padding:10px">
+      <details class="fold">
+        <summary>3D mould cut plane settings</summary>
+        <div class="fold-body field cut-plane-settings">
         <label class="check" style="margin:8px 0"><input id="showCutPlanes" type="checkbox" checked><span>Show red cut planes on STL preview<small>Visual guide only. The preview remains dedicated to camera orbit, pan and zoom.</small></span></label>
         <span class="lbl">Plane positions · millimetres</span>
         <div id="cutPlaneControls" class="grid2"></div>
         <input id="cut_offsets" type="hidden" value="">
         <small class="muted">Move each plane using the X and Y settings above. Do not drag the planes in the visualiser. The generated 3D mould uses these exact positions.</small>
-      </div>
+        </div>
+      </details>
     </div>
 
-    <div class="group">
-      <h3>Mould settings</h3>
+    <div class="group compact-group">
+      <details class="fold">
+        <summary>Mould settings</summary>
+        <div class="fold-body">
       <div class="field"><span class="lbl">Preset</span>
         <div class="chips">
           <select id="presetSelect" aria-label="Settings preset"></select>
@@ -96,7 +106,7 @@
           <span class="inp"><input id="margin" type="number" value="10" min="2" max="100" step="1"><em>mm</em></span></label>
       </div>
 
-      <details class="fold" open>
+      <details class="fold">
         <summary>Size and thickness</summary>
         <div class="grid2">
           <label class="field"><span class="lbl">Extra height above model</span>
@@ -117,7 +127,7 @@
       </details>
 
       <details class="fold" data-only="multi">
-        <summary>Fill hole, base rim and cavity alignment channels</summary>
+        <summary>Fill hole, base rim and alignment channels</summary>
         <div class="grid2">
           <label class="field"><span class="lbl">Fill hole diameter</span>
             <span class="inp"><input id="fill_diameter" type="number" value="12" min="0.1" step="0.5"><em>mm</em></span></label>
@@ -135,13 +145,19 @@
         <p class="muted small">Controls the width and depth of the grooves cut into the cavity walls. The channels extend to the mould top and open into the fill holes. Set width to 0 to disable them.</p>
       </details>
 
-      <div class="options">
-        <label class="check" data-only="multi"><input type="checkbox" id="core_enabled"><span>Add a removable core
-          <small>For models open at the top, like cups, bowls and vases. Prints as a separate part that fills the cavity and leaves the silicone gap.</small></span></label>
-        <label class="check" data-only="flat"><input type="checkbox" id="label_tab" checked><span>Add a silicone amount tab
-          <small>Embosses the silicone volume on the side of the mould.</small></span></label>
-      </div>
+      <details class="fold">
+        <summary>Additional mould options</summary>
+        <div class="fold-body options">
+          <label class="check" data-only="multi"><input type="checkbox" id="core_enabled"><span>Add a removable core
+            <small>For models open at the top, like cups, bowls and vases. Prints as a separate part that fills the cavity and leaves the silicone gap.</small></span></label>
+          <label class="check" data-only="flat"><input type="checkbox" id="label_tab" checked><span>Add a silicone amount tab
+            <small>Embosses the silicone volume on the side of the mould.</small></span></label>
+        </div>
+      </details>
+        </div>
+      </details>
     </div>
+
 
     <div class="actionbar">
       <button id="generate" class="primary wide" disabled>Generate mould</button>
@@ -150,6 +166,11 @@
       <div id="status" class="status" style="white-space:pre-line">Upload an STL, OBJ or 3MF to begin.</div>
     </div>
 
+  </section>
+
+  <!-- MATERIALS -->
+  <section class="tabpage" id="tab-materials">
+    <div class="page-intro"><strong>Material calculator</strong><span>Estimate resin and silicone quantities for the current model.</span></div>
     <div class="group">
       <h3>Resin for the model</h3>
       <dl class="stats">
@@ -175,23 +196,24 @@
       <p id="siliconeNote" class="muted small">Includes the silicone gap and pour channel without double-counting their overlap.</p>
     </div>
 
-    <div class="group" id="wallGroup">
-      <h3>Mould wall</h3>
-      <dl class="stats">
-        <div class="stat"><dt>Thinnest wall (est.)</dt><dd id="thinWall">—</dd></div>
-      </dl>
-      <p id="thinWallNote" class="muted small">Estimated from the outer wall, top and pour hole. Flanges, rim groove and core bore are not included.</p>
-    </div>
   </section>
 
   <!-- PREVIEW / EXPORT -->
   <section class="tabpage" id="tab-preview">
+    <div class="page-intro"><strong>Preview &amp; export</strong><span>Inspect generated parts, adjust the view and export files.</span></div>
     <div class="group">
       <h3>View</h3>
       <label class="check"><input type="checkbox" id="showSource" checked><span>Show original model / plug</span></label>
       <label class="field"><span class="lbl split">Explode <output id="explodeLabel">0%</output></span>
         <input id="explode" type="range" min="0" max="100" value="0"></label>
       <button id="explodeBtn">Explode mould</button>
+    </div>
+    <div class="group" id="wallGroup">
+      <h3>Mould wall thickness</h3>
+      <dl class="stats">
+        <div class="stat"><dt>Thinnest wall (est.)</dt><dd id="thinWall">—</dd></div>
+      </dl>
+      <p id="thinWallNote" class="muted small">Estimated from the outer wall, top and pour hole. Flanges, rim groove and core bore are not included.</p>
     </div>
     <div class="group">
       <h3>Cutaway</h3>
@@ -228,6 +250,7 @@
 
   <!-- TRANSFORM -->
   <section class="tabpage" id="tab-transform">
+    <div class="page-intro"><strong>Model transforms</strong><span>Position and size your source models before generating.</span></div>
     <div class="group">
       <h3>Models</h3>
       <div id="modelsList" class="list muted">No models loaded.</div>

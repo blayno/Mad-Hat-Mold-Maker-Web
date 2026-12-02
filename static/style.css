@@ -161,3 +161,48 @@ body[data-style="multi"] [data-only="flat"]{display:none}
   .hint{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+
+/* ---------- refreshed navigation and menu layout ---------- */
+:root{--sidebar:410px;--radius:8px}
+.tabs{gap:3px;padding:0 10px}
+.tabs .tab{font-size:12px;line-height:1.2;padding:12px 4px 11px;letter-spacing:-.01em}
+.tabs .tab.active{color:var(--gold-hi);background:linear-gradient(180deg,rgba(233,185,73,.09),transparent)}
+.page-intro{display:grid;gap:3px;padding:13px 18px 11px;border-bottom:1px solid var(--line-soft);background:linear-gradient(110deg,rgba(233,185,73,.07),transparent 72%)}
+.page-intro strong{font:600 15px/1.2 "Bricolage Grotesque",system-ui,sans-serif;color:var(--gold-hi)}
+.page-intro span{font-size:12px;color:var(--muted)}
+.group{gap:13px;padding:15px 16px 17px}
+.group h3{font-size:14px;letter-spacing:.045em;text-transform:uppercase;color:#dce3ea}
+.compact-group{padding-top:10px;padding-bottom:10px}
+.fold{overflow:hidden;border-color:var(--line);background:rgba(8,13,19,.25)}
+.fold>summary{min-height:42px;padding:10px 12px;color:var(--text);font-size:13px;transition:background .12s}
+.fold>summary:hover{background:rgba(255,255,255,.035)}
+.fold[open]>summary{color:var(--gold-hi);border-bottom:1px solid var(--line-soft);background:rgba(233,185,73,.045)}
+.fold>.grid2,.fold-body{padding:12px}
+.fold-body{display:grid;gap:12px}
+.fold>.grid2{gap:12px}
+.cut-plane-settings{padding:10px}
+.actionbar{box-shadow:0 -8px 22px rgba(0,0,0,.18);padding:12px 16px}
+.actionbar .primary{font-size:14px;letter-spacing:.01em}
+.group .field input:not([type=checkbox]):not([type=range]),
+.group .field select{min-height:36px}
+#tab-materials .group{gap:14px}
+#tab-materials .stat.key dd{font-size:20px}
+#tab-materials .group h3{color:var(--gold-hi)}
+#tab-transform .group h3{color:var(--gold-hi)}
+#tab-preview .group h3{color:var(--gold-hi)}
+.tabs .tab:focus-visible{outline-offset:-3px}
+@media(max-width:1100px) and (min-width:861px){
+  :root{--sidebar:370px}
+  .tabs .tab{font-size:11.5px}
+}
+@media(max-width:860px){
+  .tabs .tab{font-size:13px}
+  .page-intro{padding:10px 14px}
+  .group{padding-inline:14px}
+}
+@media(max-width:430px){
+  .tabs{padding-inline:6px}
+  .tabs .tab{font-size:11.5px;padding-inline:2px}
+  .grid2{gap:9px}
+}
