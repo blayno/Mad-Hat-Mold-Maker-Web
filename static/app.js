@@ -40,8 +40,9 @@ function updateBedGrid(){
 scene.add(new THREE.AxesHelper(70));
 
 const loader=new STLLoader();
-let sourceMesh=null,partMeshes=[],partData=[],modelData=[],activeModel=0,selectedPart=0,sourceVisible=true,explode=0,sourceMaxSize=100,generated=false,flatMode=false,generating=false,hasSource=false,lastStatus=null;
+let sourceMesh=null,partMeshes=[],partData=[],modelData=[],activeModel=0,selectedPart=0,sourceVisible=true,clipsVisible=true,explode=0,sourceMaxSize=100,generated=false,flatMode=false,generating=false,hasSource=false,lastStatus=null;
 let sourceToken=0,partsToken=0,cutPlaneMeshes=[];
+let fillMarker=null,fillDragging=false,fillDragZ=0;
 const NOTE_3D='Includes the silicone gap and pour channel without double-counting their overlap.',NOTE_2D='Silicone fills the contoured well up to the top of the wall, minus the volume the original STL displaces.';
 const PART_COLORS=['#e34b91','#9b58e8','#d5ae45','#73c95d','#39b8a9','#8793a8','#e07848','#6b9fe0'];
 const IDENTITY_TF={scale:[1,1,1],rotate:[0,0,0],move:[0,0,0]};
@@ -132,9 +133,64 @@ function updateCutPlanes(){
   }
 }
 
-// Cut planes are intentionally NOT draggable in the 3D preview. The preview
-// remains dedicated to orbit/pan/zoom; plane positions are changed only through
-// the X/Y numeric settings above and reflected here by refreshCutPlanePositions().
+// The fill spout has its own independent XY position. Its yellow handle can be
+// dragged on a horizontal plane above the model; the numeric controls stay in sync.
+const fillRaycaster=new THREE.Raycaster(),fillPointer=new THREE.Vector2();
+const fillDragPlane=new THREE.Plane(new THREE.Vector3(0,0,1),0);
+function fillModelCenter(){
+  if(!sourceMesh)return new THREE.Vector3();
+  const b=new THREE.Box3().setFromObject(sourceMesh);return b.getCenter(new THREE.Vector3());
+}
+function makeFillMarker(){
+  const group=new THREE.Group();group.name='Fill spout position handle';
+  const sphere=new THREE.Mesh(new THREE.SphereGeometry(3.2,20,14),new THREE.MeshBasicMaterial({color:0xffc928,depthTest:false}));
+  sphere.userData.fillHandle=true;sphere.renderOrder=30;group.add(sphere);
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(6.5,1.0,8,32),new THREE.MeshBasicMaterial({color:0xffc928,depthTest:false}));
+  ring.userData.fillHandle=true;ring.renderOrder=30;group.add(ring);
+  const stem=new THREE.Mesh(new THREE.CylinderGeometry(.55,.55,10,8),new THREE.MeshBasicMaterial({color:0xffc928,depthTest:false}));
+  stem.rotation.x=Math.PI/2;stem.position.z=-6;stem.userData.fillHandle=true;stem.renderOrder=30;group.add(stem);
+  return group;
+}
+function updateFillMarker(){
+  const enabled=!!sourceMesh&&!generated&&!flatMode&&$('style')?.value==='multi';
+  if(!enabled){if(fillMarker){scene.remove(fillMarker);fillMarker=null;}return;}
+  if(!fillMarker){fillMarker=makeFillMarker();scene.add(fillMarker);}
+  const box=new THREE.Box3().setFromObject(sourceMesh),center=box.getCenter(new THREE.Vector3());
+  const x=Number($('fill_x')?.value)||0,y=Number($('fill_y')?.value)||0;
+  fillMarker.position.set(center.x+x,center.y+y,box.max.z+14);
+  fillMarker.visible=true;
+}
+function fillPointerNdc(event){
+  const r=renderer.domElement.getBoundingClientRect();
+  fillPointer.set(((event.clientX-r.left)/r.width)*2-1,-((event.clientY-r.top)/r.height)*2+1);
+}
+renderer.domElement.addEventListener('pointerdown',event=>{
+  if(!fillMarker?.visible||generated)return;
+  fillPointerNdc(event);fillRaycaster.setFromCamera(fillPointer,camera);
+  const hits=fillRaycaster.intersectObject(fillMarker,true);
+  if(!hits.length)return;
+  fillDragging=true;fillDragZ=fillMarker.position.z;
+  fillDragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0,0,1),new THREE.Vector3(0,0,fillDragZ));
+  controls.enabled=false;renderer.domElement.setPointerCapture?.(event.pointerId);event.preventDefault();
+});
+renderer.domElement.addEventListener('pointermove',event=>{
+  if(!fillDragging)return;
+  fillPointerNdc(event);fillRaycaster.setFromCamera(fillPointer,camera);
+  const hit=new THREE.Vector3();if(!fillRaycaster.ray.intersectPlane(fillDragPlane,hit))return;
+  const center=fillModelCenter();
+  const x=Math.max(-200,Math.min(200,hit.x-center.x));
+  const y=Math.max(-200,Math.min(200,hit.y-center.y));
+  $('fill_x').value=x.toFixed(1);$('fill_y').value=y.toFixed(1);
+  updateFillMarker();saveSettings();
+});
+function stopFillDrag(){if(!fillDragging)return;fillDragging=false;controls.enabled=true;}
+renderer.domElement.addEventListener('pointerup',stopFillDrag);
+renderer.domElement.addEventListener('pointercancel',stopFillDrag);
+['fill_x','fill_y'].forEach(id=>$(id).addEventListener('input',()=>{updateFillMarker();saveSettings();}));
+$('resetFillPosition').addEventListener('click',()=>{$('fill_x').value='0';$('fill_y').value='0';updateFillMarker();saveSettings();});
+
+// Cut planes are intentionally NOT draggable in the 3D preview. The fill marker
+// is the only draggable mould-position handle; cut planes remain numeric-only.
 
 // Creased normals: smooth shading on curved walls, crisp edges on flanges and caps.
 function addSTL(url,material){return new Promise((resolve,reject)=>loader.load(url,g=>{
@@ -164,7 +220,7 @@ function fmt(v){return Number(v||0).toFixed(2);}
 
 // ---------------------------------------------------------------- settings
 // Mould settings persist in localStorage and travel inside project files.
-const SETTING_FIELDS=['bed_x','bed_y','bed_z','filament_density','print_speed','layer_height','resin_density','silicone_density','style','panels','wall_style','margin','top_extra','wall','base','clearance','fill_diameter','fill_depth_percent','rim_width','rim_thickness','key_width','key_depth','cut_offsets','project_name'];
+const SETTING_FIELDS=['bed_x','bed_y','bed_z','filament_density','print_speed','layer_height','resin_density','silicone_density','style','panels','wall_style','margin','top_extra','wall','base','clearance','fill_diameter','fill_depth_percent','fill_x','fill_y','rim_width','rim_thickness','key_width','key_depth','cut_offsets','project_name'];
 const SETTING_CHECKS=['core_enabled','label_tab','showCutPlanes'];
 const SETTINGS_KEY='madhat.settings.v1';
 function getSettings(){const s={};SETTING_FIELDS.forEach(id=>s[id]=$(id).value);SETTING_CHECKS.forEach(id=>s[id]=$(id).checked);return s;}
@@ -231,7 +287,7 @@ async function refreshStatus(){
   $('generate').disabled=!d.has_source||generating;
   ['saveProject','deleteAll','showAll','deleteSelected','duplicate','centerMould'].forEach(id=>$(id).disabled=!d.models.length);
   $('deleteMould').disabled=!d.generated||generating;
-  lastStatus=d;renderStats(d);updateCutPlanes();
+  lastStatus=d;renderStats(d);updateCutPlanes();updateFillMarker();
   if(d.generated){
     await renderParts(d.parts);
   }else{
@@ -270,7 +326,7 @@ function renderStats(d){
     {const w=d.flat?null:d.capacity.min_wall_mm,el=$('thinWall');
       if(w==null){el.textContent=dash;el.style.color='';$('thinWallNote').textContent=d.flat?'Not applicable to 2D flat pour moulds.':'Only estimated for the "follows the model" outer wall.';}
       else{el.textContent=`~${w.toFixed(1)} mm`;el.style.color=w<2?'#ff6b6b':w<3?'#e0a030':'';
-        $('thinWallNote').textContent=`Thinnest spot is at ${d.capacity.min_wall_where}. Estimated from the outer wall, top and pour hole; flanges, rim groove and core bore are not included.`+(w<2?' Under ~2 mm may print poorly or break.':'');}}
+        $('thinWallNote').textContent=`Thinnest spot is at ${d.capacity.min_wall_where}. Estimated from the outer wall, top and pour hole; flanges, base locator sockets and core bore are not included.`+(w<2?' Under ~2 mm may print poorly or break.':'');}}
   }else{
     $('flatDims').hidden=true;$('siliconeNote').textContent=NOTE_3D;
     $('gapL').textContent='Gap around the model';$('channelL').textContent='Pour channel';$('thinWall').textContent=dash;$('thinWall').style.color='';
@@ -305,6 +361,7 @@ async function refreshSource(){
     m.updateMatrixWorld(true);m.visible=sourceVisible;scene.add(m);sourceMesh=m;
   }
   updateCutPlanes();
+  updateFillMarker();
   updateInfo();
 }
 
@@ -365,7 +422,7 @@ async function renderParts(parts){
     if(token!==partsToken){m.geometry.dispose();return;}
     m.userData.basePosition=m.position.clone();scene.add(m);partMeshes.push(m);
     const row=document.createElement('div');row.className='listitem';row.dataset.partIndex=p.index;
-    const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.setAttribute('aria-label',`Show ${p.name}`);cb.onchange=()=>m.visible=cb.checked;
+    const isClip=/^((Flange|Base)_Clip_)/i.test(p.name||'');m.userData.isClip=isClip;m.userData.partVisible=true;const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.setAttribute('aria-label',`Show ${p.name}`);cb.onchange=()=>{m.userData.partVisible=cb.checked;m.visible=cb.checked&&(!m.userData.isClip||clipsVisible);};
     const sw=document.createElement('i');sw.className='swatch';sw.style.background=PART_COLORS[p.index%8];
     const label=document.createElement('span');label.textContent=p.name;
     row.append(cb,sw,label);
@@ -432,7 +489,7 @@ async function finishJob(j){
   }
 }
 $('generate').onclick=async()=>{
-  const d={style:$('style').value,panels:+$('panels').value,cut_angles:Array.from({length:panelCount()},(_,i)=>i*360/panelCount()),cut_positions:cutPlaneOffsets().map(([x,y])=>[x,-y]),wall_style:$('wall_style').value,top_extra:+$('top_extra').value,wall:+$('wall').value,base:+$('base').value,clearance:+$('clearance').value,fill_diameter:+$('fill_diameter').value,fill_depth_percent:+$('fill_depth_percent').value,rim_width:+$('rim_width').value,rim_thickness:+$('rim_thickness').value,key_width:+$('key_width').value,key_depth:+$('key_depth').value,margin:+$('margin').value,label_tab:$('label_tab').checked,core:$('core_enabled').checked&&$('style').value!=='flat'};
+  const d={style:$('style').value,panels:+$('panels').value,cut_angles:Array.from({length:panelCount()},(_,i)=>i*360/panelCount()),cut_positions:cutPlaneOffsets().map(([x,y])=>[x,-y]),wall_style:$('wall_style').value,top_extra:+$('top_extra').value,wall:+$('wall').value,base:+$('base').value,clearance:+$('clearance').value,fill_diameter:+$('fill_diameter').value,fill_depth_percent:+$('fill_depth_percent').value,fill_position:[+$('fill_x').value,-(+$('fill_y').value)],rim_width:+$('rim_width').value,rim_thickness:+$('rim_thickness').value,key_width:+$('key_width').value,key_depth:+$('key_depth').value,margin:+$('margin').value,label_tab:$('label_tab').checked,core:$('core_enabled').checked&&$('style').value!=='flat'};
   saveSettings();
   try{
     await post('/api/generate',d);
@@ -450,6 +507,7 @@ const syncCore=()=>{
   if(flat)$('core_enabled').checked=false;
   // Remove the red cut-plane overlays immediately when switching to 2D mode.
   updateCutPlanes();
+  updateFillMarker();
 };
 $('style').addEventListener('change',syncCore);
 syncCore();
@@ -462,6 +520,7 @@ $('panels').addEventListener('change',()=>{syncCutPlaneControls();updateCutPlane
 
 // -------------------------------------------------------------- view/export
 $('showSource').onchange=()=>{sourceVisible=$('showSource').checked;if(sourceMesh)sourceMesh.visible=sourceVisible;};
+$('showClips').onchange=()=>{clipsVisible=$('showClips').checked;partMeshes.forEach(m=>{if(m.userData.isClip)m.visible=!!m.userData.partVisible&&clipsVisible;});};
 function syncExplodeButton(){$('explodeBtn').textContent=explode>0?'ASSEMBLE MOLD':'EXPLODE MOLD';}
 $('explode').oninput=()=>{explode=+$('explode').value;$('explodeLabel').textContent=explode+'%';syncExplodeButton();applyExplode();};
 $('explodeBtn').onclick=()=>{$('explode').value=explode>0?0:100;$('explode').dispatchEvent(new Event('input'));};
@@ -484,8 +543,15 @@ async function saveAs(filename,mime,produce){
     catch(e){if(e&&e.name==='AbortError')return false;handle=null;}
   }
   const blob=await produce();
-  if(handle){const w=await handle.createWritable();await w.write(blob);await w.close();}
-  else downloadBlob(blob,filename);
+  if(handle){
+    try{const w=await handle.createWritable();await w.write(blob);await w.close();}
+    catch(writeError){
+      // A stale File System Access handle can fail if the target changed on disk.
+      // Fall back to a normal browser download rather than failing the export.
+      console.warn('Save handle became stale; falling back to browser download.',writeError);
+      downloadBlob(blob,filename);
+    }
+  }else downloadBlob(blob,filename);
   return true;
 }
 const fetchBlob=async url=>(await api(url)).blob();
@@ -497,6 +563,221 @@ $('exportSelected').onclick=attempt('export the part',async()=>{
   await saveAs(`${projectBase()}_${part}.stl`,'model/stl',()=>fetchBlob(`/api/export/part/${$('selectedPart').value}`));
 });
 $('exportAll').onclick=attempt('export the parts',()=>saveAs(`${projectBase()}_parts.zip`,'application/zip',()=>fetchBlob('/api/export/zip')));
+
+// Build a ZIP archive in-browser (store/no compression), so clips can be
+// exported separately without requiring an additional Python API route.
+function zipCrc32(bytes){
+  let crc=0xffffffff;
+  for(const byte of bytes){
+    crc^=byte;
+    for(let k=0;k<8;k++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+  }
+  return (crc^0xffffffff)>>>0;
+}
+function zipU16(view,offset,value){view.setUint16(offset,value,true);}
+function zipU32(view,offset,value){view.setUint32(offset,value>>>0,true);}
+async function makeZip(entries){
+  const encoder=new TextEncoder(),local=[],central=[];let offset=0;
+  for(const entry of entries){
+    const name=encoder.encode(entry.name),data=new Uint8Array(await entry.blob.arrayBuffer());
+    const crc=zipCrc32(data),localHeader=new Uint8Array(30+name.length),lv=new DataView(localHeader.buffer);
+    zipU32(lv,0,0x04034b50);zipU16(lv,4,20);zipU16(lv,6,0);zipU16(lv,8,0);
+    zipU16(lv,10,0);zipU16(lv,12,0);zipU32(lv,14,crc);zipU32(lv,18,data.length);
+    zipU32(lv,22,data.length);zipU16(lv,26,name.length);zipU16(lv,28,0);localHeader.set(name,30);
+    local.push(localHeader,data);
+    const centralHeader=new Uint8Array(46+name.length),cv=new DataView(centralHeader.buffer);
+    zipU32(cv,0,0x02014b50);zipU16(cv,4,20);zipU16(cv,6,20);zipU16(cv,8,0);zipU16(cv,10,0);
+    zipU16(cv,12,0);zipU16(cv,14,0);zipU32(cv,16,crc);zipU32(cv,20,data.length);
+    zipU32(cv,24,data.length);zipU16(cv,28,name.length);zipU16(cv,30,0);zipU16(cv,32,0);
+    zipU16(cv,34,0);zipU16(cv,36,0);zipU32(cv,38,0);zipU32(cv,42,offset);
+    centralHeader.set(name,46);central.push(centralHeader);offset+=localHeader.length+data.length;
+  }
+  const centralSize=central.reduce((sum,b)=>sum+b.length,0),end=new Uint8Array(22),ev=new DataView(end.buffer);
+  zipU32(ev,0,0x06054b50);zipU16(ev,4,0);zipU16(ev,6,0);zipU16(ev,8,entries.length);
+  zipU16(ev,10,entries.length);zipU32(ev,12,centralSize);zipU32(ev,16,offset);zipU16(ev,20,0);
+  return new Blob([...local,...central,end],{type:'application/zip'});
+}
+// Read binary STL data, then create one print-plate STL without changing the
+// meshes used by the generator preview. Each clip is translated onto the bed.
+function readBinaryStl(blob){
+  return blob.arrayBuffer().then(buffer=>{
+    const view=new DataView(buffer);
+    if(buffer.byteLength<84)throw new Error('A clip STL was not a valid binary STL.');
+    const count=view.getUint32(80,true);
+    if(84+count*50!==buffer.byteLength)throw new Error('Expected binary STL data for clip export.');
+    const triangles=[];let offset=84;
+    for(let i=0;i<count;i++,offset+=50){
+      const normal=[view.getFloat32(offset,true),view.getFloat32(offset+4,true),view.getFloat32(offset+8,true)];
+      const vertices=[];
+      for(let v=0;v<3;v++){const o=offset+12+v*12;vertices.push([view.getFloat32(o,true),view.getFloat32(o+4,true),view.getFloat32(o+8,true)]);}
+      triangles.push({normal,vertices,attribute:view.getUint16(offset+48,true)});
+    }
+    return triangles;
+  });
+}
+// Find the clip's extrusion/thickness axis from its 3D vertex covariance.
+// For flange clips this is the narrow axis of the C profile; it must become Z
+// so the complete C silhouette lies on the XY build plate.
+function smallestPcaAxis(points){
+  const mean=[0,0,0];
+  for(const p of points)for(let i=0;i<3;i++)mean[i]+=p[i];
+  for(let i=0;i<3;i++)mean[i]/=Math.max(1,points.length);
+  const a=[[0,0,0],[0,0,0],[0,0,0]];
+  for(const p of points){const d=[p[0]-mean[0],p[1]-mean[1],p[2]-mean[2]];for(let i=0;i<3;i++)for(let j=0;j<3;j++)a[i][j]+=d[i]*d[j];}
+  const v=[[1,0,0],[0,1,0],[0,0,1]];
+  for(let iter=0;iter<24;iter++){
+    let p=0,q=1;
+    if(Math.abs(a[0][2])>Math.abs(a[p][q])){p=0;q=2;}
+    if(Math.abs(a[1][2])>Math.abs(a[p][q])){p=1;q=2;}
+    if(Math.abs(a[p][q])<1e-10)break;
+    const phi=.5*Math.atan2(2*a[p][q],a[q][q]-a[p][p]),c=Math.cos(phi),sn=Math.sin(phi);
+    const app=c*c*a[p][p]-2*sn*c*a[p][q]+sn*sn*a[q][q];
+    const aqq=sn*sn*a[p][p]+2*sn*c*a[p][q]+c*c*a[q][q];
+    for(let k=0;k<3;k++)if(k!==p&&k!==q){const akp=c*a[k][p]-sn*a[k][q],akq=sn*a[k][p]+c*a[k][q];a[k][p]=a[p][k]=akp;a[k][q]=a[q][k]=akq;}
+    a[p][p]=app;a[q][q]=aqq;a[p][q]=a[q][p]=0;
+    for(let k=0;k<3;k++){const vp=c*v[k][p]-sn*v[k][q],vq=sn*v[k][p]+c*v[k][q];v[k][p]=vp;v[k][q]=vq;}
+  }
+  const k=[0,1,2].reduce((best,i)=>a[i][i]<a[best][best]?i:best,0);
+  return {axis:new THREE.Vector3(v[0][k],v[1][k],v[2][k]).normalize(),mean};
+}
+function flattenFlangeClip(mesh){
+  const points=mesh.triangles.flatMap(t=>t.vertices);
+  if(!points.length)return;
+  const {axis,mean}=smallestPcaAxis(points);
+  if(axis.z<0)axis.negate();
+  // Clips already flat within about 2 degrees are left exactly as-is.
+  if(axis.z>=Math.cos(2*Math.PI/180))return;
+  const q=new THREE.Quaternion().setFromUnitVectors(axis,new THREE.Vector3(0,0,1));
+  for(const tri of mesh.triangles){
+    const n=new THREE.Vector3(...tri.normal).applyQuaternion(q);tri.normal=[n.x,n.y,n.z];
+    for(const v of tri.vertices){const p=new THREE.Vector3(v[0]-mean[0],v[1]-mean[1],v[2]-mean[2]).applyQuaternion(q);v[0]=p.x+mean[0];v[1]=p.y+mean[1];v[2]=p.z+mean[2];}
+  }
+}
+
+// Find the extrusion axis of a clip from its faces rather than from vertex
+// spread. An extruded C has every face either parallel to the axis (sides) or
+// perpendicular to it (the two end caps), so the true axis is the face-normal
+// direction that "explains" the most surface area. Works for any orientation,
+// which matters for base clips that sit at different angles around the base.
+function findExtrusionAxis(mesh){
+  const groups=new Map();let total=0;
+  const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
+  for(const t of mesh.triangles){
+    const [a,b,c]=t.vertices.map(v=>new THREE.Vector3(...v));
+    for(const v of t.vertices)for(let i=0;i<3;i++){if(v[i]<min[i])min[i]=v[i];if(v[i]>max[i])max[i]=v[i];}
+    const n=new THREE.Vector3().crossVectors(b.clone().sub(a),c.clone().sub(a));
+    const area=n.length()/2;if(area<1e-9)continue;n.normalize();total+=area;
+    if(n.z<-1e-6||(Math.abs(n.z)<=1e-6&&(n.y<-1e-6||(Math.abs(n.y)<=1e-6&&n.x<0))))n.negate();
+    const key=n.toArray().map(x=>Math.round(x*200)).join(',');
+    const g=groups.get(key);if(g){g.area+=area;g.n.addScaledVector(n,area);}else groups.set(key,{area,n:n.clone().multiplyScalar(area)});
+  }
+  if(!total)return null;
+  const cands=[...groups.values()].sort((p,q)=>q.area-p.area).slice(0,60).map(g=>g.n.normalize());
+  // An extruded profile has every vertex on exactly one of two parallel cap
+  // planes. Score each candidate axis by how many vertices sit on its two
+  // outermost planes; the true extrusion axis scores ~100%, while the other
+  // axes of a C (which has several vertex levels) score lower.
+  const verts=mesh.triangles.flatMap(t=>t.vertices);
+  const scored=cands.map(d=>{
+    let lo=Infinity,hi=-Infinity;const proj=new Float64Array(verts.length);
+    for(let k=0;k<verts.length;k++){const v=verts[k];const p=v[0]*d.x+v[1]*d.y+v[2]*d.z;proj[k]=p;if(p<lo)lo=p;if(p>hi)hi=p;}
+    const extent=hi-lo,tol=Math.max(1e-3,extent*0.01);
+    let on=0;for(let k=0;k<proj.length;k++)if(proj[k]-lo<=tol||hi-proj[k]<=tol)on++;
+    return {d,score:on/Math.max(1,verts.length),extent};
+  });
+  const best=Math.max(...scored.map(s=>s.score));
+  // Near-ties (e.g. a plain rectangle): take the thinnest of the tied axes.
+  const tied=scored.filter(s=>s.score>=best-0.005).sort((p,q)=>p.extent-q.extent);
+  console.log('[clip axis]',mesh.name,'score',best.toFixed(3),'extent',tied[0].extent.toFixed(2),'axis',tied[0].d.toArray().map(x=>x.toFixed(3)).join(','));
+  return tied[0].d;
+}
+function rotateClipAxisToZ(mesh,axis){
+  if(axis.z<0)axis.negate();
+  if(axis.z>=Math.cos(0.5*Math.PI/180))return;
+  const q=new THREE.Quaternion().setFromUnitVectors(axis,new THREE.Vector3(0,0,1));
+  for(const tri of mesh.triangles){
+    const n=new THREE.Vector3(...tri.normal).applyQuaternion(q);tri.normal=[n.x,n.y,n.z];
+    for(const v of tri.vertices){const p=new THREE.Vector3(...v).applyQuaternion(q);v[0]=p.x;v[1]=p.y;v[2]=p.z;}
+  }
+}
+
+function packClipStls(meshes){
+  const gap=3,bedX=Math.max(1,+$('bed_x').value||220),bedY=Math.max(1,+$('bed_y').value||220);
+  let x=0,y=0,rowDepth=0;const packed=[];
+  for(const mesh of meshes){
+    // Base clips sit at different angles around the base, so a fixed rotation
+    // leaves them tilted. Find each clip's own extrusion axis and rotate it to
+    // Z so the C profile lies flat on the build plate like the flange clips.
+    const isBase=/^Base_Clip_/i.test(mesh.name||'');
+    if(isBase){
+      const axis=findExtrusionAxis(mesh);
+      if(axis)rotateClipAxisToZ(mesh,axis);else flattenFlangeClip(mesh);
+    }else{
+      // The flange clips already have their working lay-flat correction.
+      flattenFlangeClip(mesh);
+    }
+    // After the family-specific lay-flat rotation, orient every C opening
+    // consistently in the XY build-plate plane.
+    const verts=mesh.triangles.flatMap(t=>t.vertices);
+    const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
+    const centroid=[0,0,0];
+    for(const v of verts){
+      for(let a=0;a<3;a++){if(v[a]<min[a])min[a]=v[a];if(v[a]>max[a])max[a]=v[a];centroid[a]+=v[a];}
+    }
+    for(let a=0;a<3;a++)centroid[a]/=Math.max(1,verts.length);
+    const boxCentre=[(min[0]+max[0])/2,(min[1]+max[1])/2];
+    let openX=boxCentre[0]-centroid[0],openY=boxCentre[1]-centroid[1];
+    let angle=0;
+    if(Math.hypot(openX,openY)>1e-5){
+      // Turn the inferred opening direction towards the same +Y direction.
+      angle=Math.PI/2-Math.atan2(openY,openX);
+    }else{
+      // Symmetric fallback: align the dominant XY axis with the X axis.
+      let xx=0,yy=0,xy=0;
+      for(const v of verts){const dx=v[0]-centroid[0],dy=v[1]-centroid[1];xx+=dx*dx;yy+=dy*dy;xy+=dx*dy;}
+      angle=-0.5*Math.atan2(2*xy,xx-yy);
+    }
+    const c=Math.cos(angle),sn=Math.sin(angle);
+    // Rotate around the clip's own XY centre before calculating its new bounds.
+    const rotated=[];const rmin=[Infinity,Infinity,Infinity],rmax=[-Infinity,-Infinity,-Infinity];
+    for(const v of verts){
+      const dx=v[0]-centroid[0],dy=v[1]-centroid[1];
+      const q=[centroid[0]+dx*c-dy*sn,centroid[1]+dx*sn+dy*c,v[2]];
+      rotated.push(q);for(let a=0;a<3;a++){if(q[a]<rmin[a])rmin[a]=q[a];if(q[a]>rmax[a])rmax[a]=q[a];}
+    }
+    const w=rmax[0]-rmin[0],d=rmax[1]-rmin[1];
+    if(w>bedX||d>bedY)throw new Error(`${mesh.name} is larger than the configured build plate after orientation.`);
+    if(x>0&&x+w>bedX){x=0;y+=rowDepth+gap;rowDepth=0;}
+    if(y+d>bedY)throw new Error('The clips do not all fit on one build plate. Increase the bed size or export fewer clips.');
+    const shift=[x-rmin[0],y-rmin[1],-rmin[2]];
+    let vi=0;
+    for(const tri of mesh.triangles){
+      // Rotate triangle normals as well as vertices so the STL remains correct.
+      const nx=tri.normal[0],ny=tri.normal[1];
+      tri.normal[0]=nx*c-ny*sn;tri.normal[1]=nx*sn+ny*c;
+      for(let j=0;j<3;j++){const q=rotated[vi++];tri.vertices[j][0]=q[0]+shift[0];tri.vertices[j][1]=q[1]+shift[1];tri.vertices[j][2]=q[2]+shift[2];}
+    }
+    packed.push(...mesh.triangles);x+=w+gap;rowDepth=Math.max(rowDepth,d);
+  }
+  const buffer=new ArrayBuffer(84+packed.length*50),view=new DataView(buffer);
+  const header=new TextEncoder().encode('Mad Hat clips laid flat and arranged on build plate');new Uint8Array(buffer,0,header.length).set(header);
+  view.setUint32(80,packed.length,true);let offset=84;
+  for(const tri of packed){
+    for(let a=0;a<3;a++)view.setFloat32(offset+a*4,tri.normal[a],true);
+    for(let v=0;v<3;v++)for(let a=0;a<3;a++)view.setFloat32(offset+12+v*12+a*4,tri.vertices[v][a],true);
+    view.setUint16(offset+48,tri.attribute,true);offset+=50;
+  }
+  return new Blob([buffer],{type:'model/stl'});
+}
+$('exportClips').onclick=attempt('export the clips',async()=>{
+  const clips=partData.filter(p=>/^((Flange|Base)_Clip_)/i.test(p.name||''));
+  if(!clips.length){toast('No clips found','Generate a multi-piece 3D mould first.','info');return;}
+  const meshes=[];
+  for(const p of clips){const response=await api(`/api/export/part/${p.index}`);meshes.push({name:p.name,triangles:await readBinaryStl(await response.blob())});}
+  const plateStl=packClipStls(meshes);
+  await saveAs(`${projectBase()}_clips_build_plate.stl`,'model/stl',()=>plateStl);
+});
+
 $('exportExploded').onclick=attempt('export the exploded mould',()=>saveAs(`${projectBase()}_exploded.zip`,'application/zip',()=>fetchBlob('/api/export/zip?explode='+explode)));
 $('exportPlug').onclick=attempt('export the base and STL',()=>saveAs(`${projectBase()}_base_and_STL.stl`,'model/stl',()=>fetchBlob('/api/export/plug')));
 
@@ -543,7 +824,7 @@ $('centerMould').onclick=async()=>{
 $('resetTransform').onclick=()=>{transformIds.forEach(id=>$(id).value=(id[0]==='s'?1:0));applyTransform();};
 
 // ------------------------------------------------------------------ project
-function downloadBlob(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();URL.revokeObjectURL(a.href);}
+function downloadBlob(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.style.display='none';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 $('saveProject').onclick=attempt('save the project',()=>saveAs(`${projectBase()}.zip`,'application/zip',async()=>(await post('/api/project',{settings:getSettings()})).blob()));
 $('openProject').onchange=async e=>{
   const file=e.target.files[0];if(!file)return;

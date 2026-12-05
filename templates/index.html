@@ -127,15 +127,23 @@
       </details>
 
       <details class="fold" data-only="multi">
-        <summary>Fill hole, base rim and alignment channels</summary>
+        <summary>Fill hole, flange seal and alignment channels</summary>
         <div class="grid2">
           <label class="field"><span class="lbl">Fill hole diameter</span>
             <span class="inp"><input id="fill_diameter" type="number" value="12" min="0.1" step="0.5"><em>mm</em></span></label>
           <label class="field"><span class="lbl">Fill hole depth</span>
             <span class="inp"><input id="fill_depth_percent" type="number" value="50" min="1" max="100" step="1"><em>%</em></span></label>
-          <label class="field"><span class="lbl">Rim width (0 = none)</span>
+          <label class="field"><span class="lbl">Fill spout X position</span>
+            <span class="inp"><input id="fill_x" type="number" value="0" min="-200" max="200" step="0.5"><em>mm</em></span></label>
+          <label class="field"><span class="lbl">Fill spout Y position</span>
+            <span class="inp"><input id="fill_y" type="number" value="0" min="-200" max="200" step="0.5"><em>mm</em></span></label>
+          <div class="field" style="grid-column:1/-1">
+            <button id="resetFillPosition" type="button">Reset fill position</button>
+            <small class="muted">Set the position here or drag the yellow fill marker in the 3D preview. Position is measured from the model centre.</small>
+          </div>
+          <label class="field"><span class="lbl">Flange seal width (0 = none)</span>
             <span class="inp"><input id="rim_width" type="number" value="2.5" min="0" max="6" step="0.5"><em>mm</em></span></label>
-          <label class="field"><span class="lbl">Rim thickness</span>
+          <label class="field"><span class="lbl">Flange seal thickness</span>
             <span class="inp"><input id="rim_thickness" type="number" value="1.5" min="0.5" max="5" step="0.25"><em>mm</em></span></label>
           <label class="field"><span class="lbl">Cavity alignment channel width (0 = off)</span>
             <span class="inp"><input id="key_width" type="number" value="3.5" min="0" max="10" step="0.5"><em>mm</em></span></label>
@@ -204,6 +212,7 @@
     <div class="group">
       <h3>View</h3>
       <label class="check"><input type="checkbox" id="showSource" checked><span>Show original model / plug</span></label>
+      <label class="check"><input type="checkbox" id="showClips" checked><span>Show clips</span></label>
       <label class="field"><span class="lbl split">Explode <output id="explodeLabel">0%</output></span>
         <input id="explode" type="range" min="0" max="100" value="0"></label>
       <button id="explodeBtn">Explode mould</button>
@@ -213,7 +222,7 @@
       <dl class="stats">
         <div class="stat"><dt>Thinnest wall (est.)</dt><dd id="thinWall">—</dd></div>
       </dl>
-      <p id="thinWallNote" class="muted small">Estimated from the outer wall, top and pour hole. Flanges, rim groove and core bore are not included.</p>
+      <p id="thinWallNote" class="muted small">Estimated from the outer wall, top and pour hole. Flanges, base locator sockets and core bore are not included.</p>
     </div>
     <div class="group">
       <h3>Cutaway</h3>
@@ -243,6 +252,7 @@
         <button id="exportSelected">Export STL</button>
       </div>
       <button id="exportAll" class="primary wide">Export all parts (ZIP)</button>
+      <button id="exportClips" class="wide">Export clips on build plate (STL)</button>
       <button id="exportExploded" class="wide">Export exploded mould (ZIP)</button>
       <button id="exportPlug" class="wide">Export located original plug (STL)</button>
     </div>

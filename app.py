@@ -422,6 +422,7 @@ def parse_params(d):
         'clearance': float(d.get('clearance', 3)),
         'fill_diameter': float(d.get('fill_diameter', 12)),
         'fill_depth_percent': float(d.get('fill_depth_percent', 50)),
+        'fill_position': d.get('fill_position', [0.0, 0.0]),
         'rim_width': float(d.get('rim_width', 2.5)),
         'rim_thickness': float(d.get('rim_thickness', 1.5)),
         'key_width': float(d.get('key_width', 3.5)),
@@ -453,7 +454,8 @@ def run_job(job, source, p, rev):
             gen.generate(panels=p['panels'], cut_angles=p['cut_angles'], cut_positions=p['cut_positions'], top_extra=p['top_extra'], wall=p['wall'],
                          base=p['base'], clearance=p['clearance'],
                          fill_diameter=p['fill_diameter'],
-                         fill_depth_percent=p['fill_depth_percent'], core=p['core'],
+                         fill_depth_percent=p['fill_depth_percent'],
+                         fill_position=p['fill_position'], core=p['core'],
                          rim_width=p['rim_width'], rim_thickness=p['rim_thickness'],
                          wall_style=p['wall_style'], key_width=p['key_width'],
                          key_depth=p['key_depth'], progress=progress)

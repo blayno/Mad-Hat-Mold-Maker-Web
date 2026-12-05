@@ -21,6 +21,10 @@ import trimesh
 
 
 GOLD = "#f0a500"
+
+# Extra downward reach keeps the fill spout connected to the mould cavity
+# on models whose surface sits well below the top of the mould.
+FILL_SPOUT_EXTRA_LENGTH = 15.0  # mm
 PALETTE = ["#e34b91", "#9b58e8", "#d5ae45", "#73c95d",
            "#39b8a9", "#8793a8", "#e07848", "#6b9fe0"]
 
@@ -381,7 +385,7 @@ def profile_radius_grid(profile, angle, y, outer=False):
 
 
 def annular_panel_arrays(profile, a0, a1, y_min, y_max, wall, clearance, base_top,
-                         na=192, ny=128):
+                         na=192, ny=128, base_ring=True):
     """Vertices/faces of one annular wall panel blank (vectorised)."""
     reserve = max(5.0, wall * .55)
     ang = a0 + (a1 - a0) * np.arange(na + 1) / na            # (na+1,)
@@ -389,7 +393,7 @@ def annular_panel_arrays(profile, a0, a1, y_min, y_max, wall, clearance, base_to
     A, Y = np.meshgrid(ang, ys)                              # (ny+1, na+1)
     source_y = Y - base_top
     base_r = profile_radius_grid(profile, A, np.zeros_like(A)) + clearance
-    ri = np.where(Y <= base_top + 1e-6, base_r, .25)
+    ri = np.where(Y <= base_top + 1e-6, base_r, .25) if base_ring else np.full_like(base_r, .25)
     ro = profile_radius_grid(profile, A, source_y, True) + clearance + wall + reserve
     verts = []
     for r in (ri, ro):
@@ -426,9 +430,9 @@ def annular_panel_arrays(profile, a0, a1, y_min, y_max, wall, clearance, base_to
     return verts, np.vstack(faces)
 
 
-def annular_panel(profile, a0, a1, y_min, y_max, wall, clearance, base_top):
+def annular_panel(profile, a0, a1, y_min, y_max, wall, clearance, base_top, base_ring=True):
     verts, faces = annular_panel_arrays(profile, a0, a1, y_min, y_max, wall,
-                                        clearance, base_top)
+                                        clearance, base_top, base_ring=base_ring)
     result = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
     result.fix_normals()
     return result
@@ -611,6 +615,167 @@ def base_tab_ring(profile, y_center, height, projection, clearance,
     return ring
 
 
+# Clearance (mm) on every side between the base's bead and the matching
+# groove in the bottom of the walls (the flange seals use 0.12; a bit looser here because
+# the bead and groove run all the way round the mould).
+BASE_SEAL_GAP = 0.25
+
+# Clamping lips: a matching lip round the outside of the base and the outside
+# of the bottom of the mould walls.  Stacked together they give a clip (binder
+# clip, spring clamp, etc.) something to grip to hold the walls onto the base.
+CLIP_LIP_WIDTH = 5.0       # how far the lips stick out past the wall, mm
+CLIP_LIP_THICKNESS = 3.0   # thickness of each lip (base lip + wall lip are stacked), mm
+CLIP_LIP_TUCK = 1.5        # how far the wall lip's inner edge is buried in the wall, mm
+
+
+def wall_outer_radius(profile, angle, clearance, wall):
+    """Outer surface radius of the mould wall at its bottom (the base outline)."""
+    return (profile_radius(profile, angle, 0, True) + max(0.0, clearance)
+            + wall + max(5.0, wall * 0.55))
+
+
+def slice_outline_radii(mesh, y, count=288):
+    """Largest radius of the mesh's cross-section at height y, for `count` evenly
+    spaced angles (0 where the outline is missing).  Used to find where the real
+    cavity edge is on the bottom face of the walls."""
+    sec = mesh.section(plane_origin=[0.0, y, 0.0], plane_normal=[0.0, 1.0, 0.0])
+    if sec is None:
+        return None
+    p_list, q_list = [], []
+    for line in sec.discrete:
+        line = np.asarray(line, dtype=float)
+        if len(line) < 2:
+            continue
+        p_list.append(line[:-1][:, [0, 2]])
+        q_list.append(line[1:][:, [0, 2]])
+    if not p_list:
+        return None
+    P = np.vstack(p_list)
+    E = np.vstack(q_list) - P
+    out = np.zeros(count)
+    for k in range(count):
+        a = 2.0 * math.pi * k / count
+        d = np.array([math.sin(a), math.cos(a)])
+        den = d[0] * E[:, 1] - d[1] * E[:, 0]
+        ok = np.abs(den) > 1e-12
+        s_ = np.zeros(len(P)); t_ = np.full(len(P), -1.0)
+        s_[ok] = (P[ok, 0] * E[ok, 1] - P[ok, 1] * E[ok, 0]) / den[ok]
+        t_[ok] = (P[ok, 0] * d[1] - P[ok, 1] * d[0]) / den[ok]
+        hit = ok & (t_ >= 0.0) & (t_ <= 1.0) & (s_ > 0.0)
+        if hit.any():
+            out[k] = float(s_[hit].max())
+    return out
+
+
+def seal_path_radius(profile, angle, clearance, wall):
+    """Radius of the bead / locating-pin line: the middle of the whole bottom
+    footprint, from the cavity edge out to the outer edge of the clamping lip."""
+    inner = profile_radius(profile, angle, 0, True) + max(0.0, clearance)
+    outer = wall_outer_radius(profile, angle, clearance, wall) + CLIP_LIP_WIDTH
+    return max(1.0, (inner + outer) / 2.0)
+
+
+def outer_prism(profile, y0, y1, clearance, wall, count=192, extra=0.0):
+    """Flat disc whose outline matches the bottom of the outer mould wall."""
+    verts, faces = [], []
+    for y in (y0, y1):
+        for i in range(count):
+            a = i / count * 2 * np.pi
+            r = max(1.0, wall_outer_radius(profile, a, clearance, wall) + extra)
+            verts.append([math.sin(a) * r, y, math.cos(a) * r])
+    bottom_center = len(verts); verts.append([0, y0, 0])
+    top_center = len(verts); verts.append([0, y1, 0])
+    for i in range(count):
+        n = (i + 1) % count
+        faces.extend([[i, n, count + n], [i, count + n, count + i],
+                      [bottom_center, n, i], [top_center, count + i, count + n]])
+    out = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=True)
+    out.fix_normals()
+    return out
+
+
+def outer_band(profile, y0, y1, clearance, wall, inner_off, outer_off, count=288):
+    """Closed ring (rectangular cross-section) following the wall outline."""
+    verts, faces = [], []
+    for i in range(count):
+        a = i / count * 2 * np.pi
+        r0 = wall_outer_radius(profile, a, clearance, wall)
+        ri = max(1.0, r0 + inner_off)
+        ro = max(ri + 0.5, r0 + outer_off)
+        sa, ca = math.sin(a), math.cos(a)
+        verts.extend([[sa * ri, y0, ca * ri], [sa * ro, y0, ca * ro],
+                      [sa * ro, y1, ca * ro], [sa * ri, y1, ca * ri]])
+    for i in range(count):
+        n = (i + 1) % count
+        for j in range(4):
+            k = (j + 1) % 4
+            a_, b_ = i * 4 + j, i * 4 + k
+            c_, d_ = n * 4 + k, n * 4 + j
+            faces.extend([[a_, b_, d_], [b_, c_, d_]])
+    out = trimesh.Trimesh(vertices=np.asarray(verts, dtype=float),
+                          faces=np.asarray(faces, dtype=np.int64), process=True)
+    out.fix_normals()
+    return out
+
+
+def base_seal_bead(profile, a0, a1, y_center, wall, clearance, cord_radius,
+                   closed=False, samples=None, sides=12, radius_fn=None):
+    """Rounded bead (or, grown, its groove) running along the clamping lip.
+
+    It follows the contour along the middle of the wall and clamping lip together,
+    like the flange seal follows the flange face.  closed=True makes a full loop (the groove in the
+    base); otherwise it is an open run from a0 to a1 with flat-capped ends.
+    """
+    if samples is None:
+        samples = 288 if closed else max(24, int(math.ceil(288 * abs(a1 - a0) / (2 * math.pi))))
+    if closed:
+        angs = a0 + (2 * math.pi) * np.arange(samples) / samples
+    else:
+        angs = np.linspace(a0, a1, samples + 1)
+    pts = []
+    for a in angs:
+        r = radius_fn(a) if radius_fn is not None else seal_path_radius(profile, a, clearance, wall)
+        pts.append([math.sin(a) * r, math.cos(a) * r])
+    pts = np.asarray(pts, dtype=float)
+    n = len(pts)
+    verts, faces = [], []
+    for i in range(n):
+        if closed:
+            d = pts[(i + 1) % n] - pts[(i - 1) % n]
+        elif i == 0:
+            d = pts[1] - pts[0]
+        elif i == n - 1:
+            d = pts[-1] - pts[-2]
+        else:
+            d = pts[i + 1] - pts[i - 1]
+        ln = float(np.hypot(d[0], d[1]))
+        d = d / ln if ln > 1e-10 else np.array([0.0, 1.0])
+        nx_, nz_ = d[1], -d[0]                      # horizontal normal to the path
+        for j in range(sides):
+            t = 2.0 * math.pi * j / sides
+            verts.append([pts[i, 0] + cord_radius * math.cos(t) * nx_,
+                          y_center + cord_radius * math.sin(t),
+                          pts[i, 1] + cord_radius * math.cos(t) * nz_])
+    segs = n if closed else n - 1
+    for i in range(segs):
+        i2 = (i + 1) % n
+        for j in range(sides):
+            nj = (j + 1) % sides
+            a_, b_ = i * sides + j, i * sides + nj
+            c_, d_ = i2 * sides + nj, i2 * sides + j
+            faces.extend([[a_, b_, d_], [b_, c_, d_]])
+    if not closed:
+        for j in range(1, sides - 1):
+            faces.append([0, j + 1, j])
+        last = (n - 1) * sides
+        for j in range(1, sides - 1):
+            faces.append([last, last + j, last + j + 1])
+    bead = trimesh.Trimesh(vertices=np.asarray(verts, dtype=float),
+                           faces=np.asarray(faces, dtype=np.int64), process=True)
+    bead.fix_normals()
+    return bead
+
+
 def radial_prism(profile, y0, y1, clearance, subtract=0.2, count=192):
     verts, faces = [], []
     for y in (y0, y1):
@@ -790,7 +955,7 @@ def key_slab(angle, y0, y1, radius, width, offset=0.0):
 
 
 def wall_thickness_estimate(fields, clearance, wall, y_top, hole_radius,
-                            hole_y0, boss=None):
+                            hole_y0, boss=None, hole_center=(0.0, 0.0)):
     """Estimate the thinnest part of the outer wall (mm) from the offset field.
 
     Uses the signed distance field from offset_model(..., keep_sdf=True) run at
@@ -814,11 +979,15 @@ def wall_thickness_estimate(fields, clearance, wall, y_top, hole_radius,
     xs = origin[0] + np.arange(nx) * pitch
     ys = origin[1] + np.arange(ny) * pitch
     zs = origin[2] + np.arange(nz) * pitch
-    R = np.hypot(xs[:, None], zs[None, :])                    # (nx, nz)
+    R = np.hypot(xs[:, None] - float(hole_center[0]),
+                 zs[None, :] - float(hole_center[1]))          # (nx, nz)
     env[:, ys > y_top + 1e-9, :] = False                      # flat top cut
     if boss is not None:
+        boss_x = float(boss[2]) if len(boss) > 2 else 0.0
+        boss_z = float(boss[3]) if len(boss) > 3 else 0.0
+        boss_r = np.hypot(xs[:, None] - boss_x, zs[None, :] - boss_z)
         ysel = (ys >= float(boss[1]) - 1e-9) & (ys <= y_top + 1e-9)
-        env[:, ysel, :] |= (R <= float(boss[0]))[:, None, :]
+        env[:, ysel, :] |= (boss_r <= float(boss[0]))[:, None, :]
     shell = env & ~ndimage.binary_erosion(env, border_value=0)
     shell[:, ys < -1e-9, :] = False                           # only above the base
     in_hole_y = ys >= float(hole_y0) - 1e-9
@@ -1109,12 +1278,21 @@ class MoldGenerator:
     def generate(self, panels=4, top_extra=8, wall=8, base=6, clearance=3,
                  fill_diameter=12, fill_depth_percent=50, core=False, rim_width=2.5,
                  rim_thickness=1.5, wall_style="offset", key_width=3.5, key_depth=2.0,
-                 progress=None, cut_angles=None, cut_positions=None):
+                 progress=None, cut_angles=None, cut_positions=None,
+                 fill_position=(0.0, 0.0)):
         if self.source is None:
             raise ValueError("Load an STL first.")
         # Work on a private copy: generation recentres and transforms the mesh,
         # and the cut-plane range validation below needs its original extents.
         src = self.source.copy()
+        try:
+            fill_x, fill_z = float(fill_position[0]), float(fill_position[1])
+        except (TypeError, ValueError, IndexError):
+            raise ValueError("Fill spout position must contain X and Z values.")
+        if not np.isfinite([fill_x, fill_z]).all():
+            raise ValueError("Fill spout position must contain finite X and Z values.")
+        if math.hypot(fill_x, fill_z) > 0.75 * max(src.extents[0], src.extents[2], 1.0):
+            raise ValueError("The fill spout has been moved too far from the model centre.")
         panels = int(panels)
         if panels < 2 or panels > 8:
             raise ValueError("Panel count must be between 2 and 8.")
@@ -1171,6 +1349,11 @@ class MoldGenerator:
             intersection_xz = np.zeros(2, dtype=float)
         if not np.all(np.isfinite(intersection_xz)):
             raise ValueError("The cutting planes do not have a valid intersection.")
+        # Fill X/Z controls are measured from the source model's own centre,
+        # while generated geometry is rebased around the cut-plane intersection.
+        # Convert the independent fill position into that local mould frame.
+        fill_x -= float(intersection_xz[0])
+        fill_z -= float(intersection_xz[1])
         # Rebase the entire mould around the cutting-plane intersection.
         # This makes the base, pour boss, fill hole, cavity keys, core and all
         # other centre-referenced mould features follow the moved planes.
@@ -1260,11 +1443,21 @@ class MoldGenerator:
             env, env_fields = offset_model(src, clearance + wall, return_fields=True, keep_sdf=True)
             # The wall cannot rise above the offset solid's own top.
             y_max = min(y_max, base_top + float(env.bounds[1, 1]))
-            pour_depth = (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0) * (y_max - y_min)
-            boss_h = min(pour_depth, max(10.0, float(top_extra) + wall))
+            mould_height = y_max - y_min
+            pour_depth = min(
+                mould_height,
+                (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0) * mould_height
+                + FILL_SPOUT_EXTRA_LENGTH,
+            )
+            boss_h = min(
+                pour_depth,
+                max(10.0, float(top_extra) + wall + FILL_SPOUT_EXTRA_LENGTH),
+            )
             boss_r = hole_diameter / 2.0 + max(3.0, wall * 0.5)
-            profile = envelope_profile(env_fields, wall, clearance, y_max - base_top,
-                                       boss=(boss_r, (y_max - boss_h) - base_top))
+            # The reinforcement collar is positioned independently of the cut-plane
+            # intersection, so the radial profile must not create a second collar
+            # at the origin. The offset boss is unioned at fill_x/fill_z below.
+            profile = envelope_profile(env_fields, wall, clearance, y_max - base_top)
             self.profile = profile
             if key_on:
                 try:
@@ -1274,7 +1467,9 @@ class MoldGenerator:
             try:
                 thin = wall_thickness_estimate(
                     env_fields, clearance, wall, y_max - base_top, hole_diameter / 2.0,
-                    (y_max - pour_depth) - base_top, boss=(boss_r, (y_max - boss_h) - base_top))
+                    (y_max - pour_depth) - base_top,
+                    boss=(boss_r, (y_max - boss_h) - base_top, fill_x, fill_z),
+                    hole_center=(fill_x, fill_z))
             except Exception:
                 thin = None            # the estimate is advisory; never fail the build over it
             if thin is not None:
@@ -1291,7 +1486,7 @@ class MoldGenerator:
             env.apply_translation([0, base_top, 0])
             # Pour boss: keeps a solid collar around the sprue where the wall is thin.
             boss = vertical_cylinder(radius=boss_r, height=boss_h + 1.0, sections=96)
-            boss.apply_translation([0, y_max - boss_h / 2.0 + 0.5, 0])
+            boss.apply_translation([fill_x, y_max - boss_h / 2.0 + 0.5, fill_z])
             env_full = boolean([env, boss], "union")
             env_radius = float(np.hypot(env_full.vertices[:, 0], env_full.vertices[:, 2]).max()) + 5.0
 
@@ -1330,15 +1525,18 @@ class MoldGenerator:
                     # when the pour hole ended lower down, that left a solid bridge
                     # at the bottom of the hole and made the groove look clipped.
                     kc_top = float(kc.bounds[1, 1])
-                    hole_depth_for_keys = (
-                        max(1.0, min(100.0, float(fill_depth_percent))) / 100.0
-                    ) * (y_max - y_min)
+                    hole_depth_for_keys = min(
+                        y_max - y_min,
+                        (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0)
+                        * (y_max - y_min) + FILL_SPOUT_EXTRA_LENGTH,
+                    )
                     hole_bottom_y = y_max - hole_depth_for_keys
                     rad = np.array([math.sin(seam), 0.0, math.cos(seam)])
                     near_top = kc.vertices[kc.vertices[:, 1] >= kc_top - 1.0]
+                    fill_radial = fill_x * rad[0] + fill_z * rad[2]
                     r_ext = max(
                         float((near_top @ rad).max()) + 0.5,
-                        hole_diameter / 2.0 + key_width + 1.0,
+                        fill_radial + hole_diameter / 2.0 + key_width + 1.0,
                         key_width,
                     )
                     # Start below the pour-hole bottom so the slot positively
@@ -1366,7 +1564,11 @@ class MoldGenerator:
         hole_diameter = float(fill_diameter)
         if not np.isfinite(hole_diameter) or hole_diameter <= 0:
             raise ValueError("Fill hole diameter must be a positive number.")
-        hole_depth = (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0) * (y_max - y_min)
+        hole_depth = min(
+            y_max - y_min,
+            (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0)
+            * (y_max - y_min) + FILL_SPOUT_EXTRA_LENGTH,
+        )
         pour_channel = vertical_cylinder(
             radius=hole_diameter / 2,
             height=hole_depth,
@@ -1375,7 +1577,7 @@ class MoldGenerator:
         # Measure only the portion inside the mold, not the extra 1 mm
         # cutter overrun used by the panel Boolean operation.
         pour_channel.apply_translation(
-            [0, y_max - hole_depth / 2, 0]
+            [fill_x, y_max - hole_depth / 2, fill_z]
         )
         channel_overlap = boolean(
             [pour_channel, cutter], "intersection"
@@ -1393,23 +1595,60 @@ class MoldGenerator:
         )
 
         if progress: progress("Building fitted base…", 0.28)
-        base_blank=radial_prism(profile,base_bottom,base_top,clearance)
+        # Flat base: a plain disc the same outline as the outside of the mould
+        # wall.  The walls stand on it.  A rounded bead (like the bead on the
+        # flanges) runs round the top of the base and seats in a matching,
+        # slightly oversized groove cut into the bottom face of the walls.
+        base_blank=outer_prism(profile,base_bottom,base_top,clearance,wall)
+
+        # Line for the bead and the locating pins: the middle of the real footprint
+        # on the bottom of the walls + clamping lip, i.e. halfway between the
+        # actual cavity edge (measured from the cutter at the base top) and the
+        # outer edge of the clamping lip.
+        cav_radii=None
+        try:
+            cav_radii=slice_outline_radii(cutter,base_top+1e-3)
+        except Exception:
+            cav_radii=None
+        def seal_line_radius(a):
+            outer=wall_outer_radius(profile,a,clearance,wall)+CLIP_LIP_WIDTH
+            inner=profile_radius(profile,a,0,True)+max(0.0,clearance)
+            if cav_radii is not None:
+                n_=len(cav_radii)
+                f=(a%(2*math.pi))/(2*math.pi)*n_
+                k0=int(math.floor(f))%n_; k1=(k0+1)%n_; w_=f-math.floor(f)
+                v0,v1=cav_radii[k0],cav_radii[k1]
+                if v0>0.0 and v1>0.0:
+                    inner=v0*(1-w_)+v1*w_
+            inner=min(inner,outer-CLIP_LIP_WIDTH-1.0)
+            return max(1.0,(inner+outer)/2.0)
+
+        # Clamping lips: the base is widened into a lip all round; the walls get the
+        # matching lip round the outside of their bottom, sitting directly on it.
+        lip_t=max(0.8,min(CLIP_LIP_THICKNESS,actual_base-0.5))
+        # The base lip runs the full thickness of the base, so its underside sits
+        # on the build plate (no overhang).
+        base_lip=outer_prism(profile,base_bottom,base_top,clearance,wall,extra=CLIP_LIP_WIDTH)
+        base_blank=boolean([base_blank,base_lip],"union")
+        wall_lip=outer_band(profile,base_top,base_top+lip_t,clearance,wall,
+                            -CLIP_LIP_TUCK,CLIP_LIP_WIDTH)
         parts=[]
-        # External base rim (fused into the bottom of every wall panel).
         rim_width=max(0.0,float(rim_width))
         rim_on=rim_width>0.01
-        rim_height=min(max(0.5,float(rim_thickness)),max(0.5,base-1.0)) if rim_on else 0.0
-        # Base = fitted disc + a thin external rim fused around its edge at the
-        # middle of the base thickness.  The same rim is Boolean-cut out of the
-        # bottom of every wall panel as a matching groove (BASE_RIM_GAP clearance).
-        rim_cut=None
+        seal_r=0.0
+        wall_groove=None
         if rim_on:
-            mid_y=base_bottom+actual_base/2
-            rim_ring=base_tab_ring(profile,mid_y,rim_height,rim_width,clearance)
-            rim_cut=base_tab_ring(profile,mid_y,rim_height,rim_width,clearance,
-                                  root=1.5,grow=BASE_RIM_GAP)
-            base_blank=boolean([base_blank,rim_ring],"union")
+            seal_r=max(0.15,float(rim_thickness)/2.0)
+            # Half the bead is sunk into the base, so keep it inside the base thickness.
+            seal_r=min(seal_r,max(0.15,actual_base/2.0-0.5))
+            base_bead=base_seal_bead(profile,0.0,0.0,base_top,wall,clearance,seal_r,closed=True,
+                                       radius_fn=seal_line_radius)
+            base_blank=boolean([base_blank,base_bead],"union")
+            wall_groove=base_seal_bead(profile,0.0,0.0,base_top,wall,clearance,
+                                       seal_r+BASE_SEAL_GAP,closed=True,
+                                       radius_fn=seal_line_radius)
         base_mesh=base_blank
+        base_pins=[]
 
         for i in range(int(panels)):
             if progress: progress(f"Generating cavity panel {i+1}/{panels}…",
@@ -1422,20 +1661,30 @@ class MoldGenerator:
             p0x,p0z=seam_offsets[i]; p1x,p1z=seam_offsets[(i+1)%panels]
             off0=math.cos(a0)*p0x-math.sin(a0)*p0z
             off1=math.cos(a1)*p1x-math.sin(a1)*p1z
+            # Locating pin for this wall: a vertical pin rising out of the base top,
+            # on the bead, at the centre of the wall.  The bottom of the wall has a
+            # matching hole.  It fixes where the wall goes on the base.
+            pin_a=(a0+a1)/2.0
+            pin_r=seal_line_radius(pin_a)
+            pin_xz=np.array([math.sin(pin_a)*pin_r,0.0,math.cos(pin_a)*pin_r])
+            pin_root=min(1.5,max(0.5,actual_base-0.5))     # buried in the base
+            pin_radius=min(1.5,max(0.8,wall/2.0-0.5))
+            # Keep the pin (and its socket) well short of the top of the clamping lip
+            # so the hole never breaks through the lip's upper face.
+            pin_len=min(3.0,max(0.8,lip_t-1.3))
+            pin_up=np.array([0.0,1.0,0.0])
+            base_pins.append(cylinder_between(pin_radius,pin_root+pin_len,
+                                              pin_xz+np.array([0.0,base_top-pin_root,0.0]),pin_up))
+            pin_socket=cylinder_between(pin_radius+0.3,pin_len+0.5+0.25,
+                                        pin_xz+np.array([0.0,base_top-0.25,0.0]),pin_up)
             if use_offset:
-                # Offset wall above the base, plus the fitted ring around the base disc.
+                # Offset wall standing on the flat base (starts at the base top).
                 wedge = translated_wedge_prism(a0, a1, off0, off1, base_top, y_max, env_radius)
-                upper = boolean([env_full, wedge], "intersection")
-                ring = annular_panel(profile, a0, a1, y_min, base_top + 0.5,
-                                     wall, clearance, base_top)
-                ring_cut = translated_wedge_prism(a0, a1, off0, off1,
-                                                  y_min - 0.5, base_top + 1.0, env_radius)
-                ring = boolean([ring, ring_cut], "intersection")
-                blank = boolean([ring, upper], "union")
+                blank = boolean([env_full, wedge], "intersection")
             else:
-                blank=annular_panel(profile,a0,a1,y_min,y_max,wall,clearance,base_top)
+                blank=annular_panel(profile,a0,a1,base_top,y_max,wall,clearance,base_top,base_ring=False)
                 moved_wedge = translated_wedge_prism(a0, a1, off0, off1,
-                                                     y_min - 0.5, y_max + 0.5, env_radius)
+                                                     base_top - 0.5, y_max + 0.5, env_radius)
                 blank = boolean([blank, moved_wedge], "intersection")
             panel=boolean([blank,cutter],"difference")
             for seam in (i, (i + 1) % int(panels)):
@@ -1460,18 +1709,18 @@ class MoldGenerator:
             flange_hole_radius = 1.8
             flange_nub_depth = 2.8
             flange_end_inset = min(
-                (y_max - y_min) * 0.2,
+                (y_max - base_top) * 0.2,
                 max(4.0, flange_nub_radius + 1.5)
             )
             flange_nub_heights = (
-                y_min + flange_end_inset,
+                base_top + flange_end_inset,
                 y_max - flange_end_inset,
             )
 
             for edge, angle in ((0, a0), (1, a1)):
                 tangential_offset = flange_offset if edge == 0 else -flange_offset
                 flange = contoured_clip_flange(
-                    profile, angle, y_min, y_max, base_top,
+                    profile, angle, base_top, y_max, base_top,
                     clearance=clearance, wall=wall,
                     projection=flange_projection,
                     thickness=flange_thickness,
@@ -1483,7 +1732,7 @@ class MoldGenerator:
                 # slightly oversized groove, just like the base rim joint.
                 if rim_on:
                     seal = flange_seal_ring(
-                        angle, profile, y_min, y_max, base_top,
+                        angle, profile, base_top, y_max, base_top,
                         clearance=clearance, wall=wall,
                         projection=flange_projection,
                         tangential_face=0.0, rim_width=rim_width,
@@ -1548,10 +1797,21 @@ class MoldGenerator:
                                           0.0, -math.sin(angle) * seam_offset])
                 panel = boolean([panel, flange], "union")
 
-            if rim_cut is not None:
-                # Boolean the base rim out of the wall bottoms: a groove the
-                # base rim seats into.
-                panel=boolean([panel,rim_cut],"difference")
+            # Clamping lip round the outside of the panel's bottom (trimmed to this
+            # panel's cut planes), sitting on the base's lip.
+            lip_wedge=translated_wedge_prism(a0,a1,off0,off1,base_top-1.0,base_top+lip_t+1.0,
+                                             max(env_radius,float(np.abs(wall_lip.vertices).max())+5.0))
+            lip_piece=boolean([wall_lip,lip_wedge],"intersection")
+            if lip_piece is not None and len(lip_piece.faces):
+                panel=boolean([panel,lip_piece],"union")
+
+            panel=boolean([panel,pin_socket],"difference")
+
+            if wall_groove is not None:
+                # Female groove along the bottom face of this wall panel; the base's
+                # bead seats in it.  The full loop is cut, and only the part that
+                # lies inside this panel removes anything.
+                panel=boolean([panel,wall_groove],"difference")
 
             # Cut the adjustable silicone pour channel vertically through the
             # centre of the assembled mold, matching the HTML implementation.
@@ -1559,25 +1819,174 @@ class MoldGenerator:
             hole_diameter = float(fill_diameter)
             if not np.isfinite(hole_diameter) or hole_diameter <= 0:
                 raise ValueError("Fill hole diameter must be a positive number.")
-            hole_depth = (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0) * (y_max - y_min)
+            hole_depth = min(
+            y_max - y_min,
+            (max(1.0, min(100.0, float(fill_depth_percent))) / 100.0)
+            * (y_max - y_min) + FILL_SPOUT_EXTRA_LENGTH,
+        )
             hole = vertical_cylinder(
                 radius=hole_diameter / 2,
                 height=hole_depth + 1.0,
                 sections=64,
             )
-            hole.apply_translation([0, y_max - hole_depth / 2 + 0.5, 0])
+            hole.apply_translation([fill_x, y_max - hole_depth / 2 + 0.5, fill_z])
             panel = boolean([panel, hole], "difference")
             parts.append(MoldPart(f"Mold_Panel_{i+1:02d}",panel,
                                   (math.sin((i+.5)/panels*2*np.pi),0,
                                    math.cos((i+.5)/panels*2*np.pi))))
 
-        # Horizontal base-to-wall locating stubs/sockets removed.
+
+        # Fuse the wall locating pins onto the base (on the bead).
+        if base_pins:
+            base_mesh=boolean([base_mesh]+base_pins,"union")
+
+        # Separate, printable retaining clips.  The nominal clip width is 6 mm;
+        # the channel depth is derived from the existing flange/lip geometry.
+        # These are independent parts so they can be printed separately and
+        # fitted after the mould panels and base have been assembled.
+        clip_width = 6.0
+        clip_wall = 1.8
+        clip_clearance = 0.35
+        clip_parts = []
+
+        def oriented_clip_mesh(boxes, radial, tangent, centre, slope=0.0):
+            """Build a clip aligned to the local tangent of the flange contour."""
+            pieces = [box_mesh(extents, local_centre) for extents, local_centre in boxes]
+            mesh = trimesh.util.concatenate(pieces)
+
+            # The flange's outer radius changes with height.  Rotate each clip
+            # so its 6 mm width follows the local contour, and its channel depth
+            # sits normal to that contour instead of remaining globally vertical.
+            norm = math.sqrt(1.0 + slope * slope)
+            local_x = (radial - np.array([0.0, slope, 0.0])) / norm
+            local_y = (slope * radial + np.array([0.0, 1.0, 0.0])) / norm
+            local_z = -tangent  # right-handed basis with local_x/local_y
+
+            transform = np.eye(4)
+            transform[:3, 0] = local_x
+            transform[:3, 1] = local_y
+            transform[:3, 2] = local_z
+            transform[:3, 3] = centre
+            mesh.apply_transform(transform)
+            return mesh
+
+        # Three U-channel clips on every panel seam: near the bottom, at
+        # mid-height, and near the top. Each clip is positioned and tilted
+        # against the flange's actual radial profile at its own height.
+        for i, angle in enumerate(seam_angles):
+            radial = np.array([math.sin(angle), 0.0, math.cos(angle)])
+            tangent = np.array([math.cos(angle), 0.0, -math.sin(angle)])
+
+            def flange_profile_at(y_value):
+                source_y = float(np.clip(y_value - base_top, 0, profile["height"]))
+                panel_outer = (
+                    profile_radius(profile, angle, source_y, True)
+                    + max(0.0, clearance) + wall
+                    + max(5.0, wall * 0.55)
+                )
+                flange_inner = panel_outer - max(1.5, min(wall * 0.2, 3.0))
+                flange_outer = panel_outer + 12.0
+                full_depth = flange_outer - flange_inner
+                depth = full_depth * 0.5
+                clip_inner = flange_outer - depth
+                return flange_inner, flange_outer, depth, clip_inner
+
+            # Keep the lower and upper clips clear of the flange locating nubs
+            # at the ends. The middle clip is centred halfway up the seam.
+            end_clearance = max(clip_width / 2.0 + 1.0,
+                                flange_end_inset + clip_width / 2.0 + 1.0)
+            lower_y = min(base_top + end_clearance,
+                          (base_top + y_max) * 0.5 - clip_width / 2.0 - 0.5)
+            upper_y = max(y_max - end_clearance,
+                          (base_top + y_max) * 0.5 + clip_width / 2.0 + 0.5)
+            clip_positions = (
+                ("Bottom", lower_y),
+                ("Middle", (base_top + y_max) * 0.5),
+                ("Top", upper_y),
+            )
+
+            for position_name, clip_y in clip_positions:
+                _inner, flange_outer, depth, clip_inner = flange_profile_at(clip_y)
+
+                # Estimate the local slope dr/dy over the clip's own width.
+                # This lets the clip sit squarely on the changing flange path.
+                sample_half = max(0.5, clip_width * 0.5)
+                y0 = max(base_top, clip_y - sample_half)
+                y1 = min(y_max, clip_y + sample_half)
+                if y1 > y0:
+                    r0 = flange_profile_at(y0)[1]
+                    r1 = flange_profile_at(y1)[1]
+                    slope = (r1 - r0) / (y1 - y0)
+                else:
+                    slope = 0.0
+
+                # Two side cheeks straddle the 3 mm flange thickness, joined
+                # by an end bridge. The channel stays on the outer half.
+                side_z = (6.0 + clip_clearance) / 2.0 + clip_wall / 2.0
+                boxes = [
+                    ([depth + clip_wall, clip_width, clip_wall],
+                     [-(clip_wall / 2.0), 0.0, -side_z]),
+                    ([depth + clip_wall, clip_width, clip_wall],
+                     [-(clip_wall / 2.0), 0.0, side_z]),
+                    ([clip_wall, clip_width, 6.0 + clip_clearance + 2*clip_wall],
+                     [depth / 2.0, 0.0, 0.0]),
+                ]
+                centre = radial * (clip_inner + depth/2.0) + np.array([0.0, clip_y, 0.0])
+                clip = oriented_clip_mesh(boxes, radial, tangent, centre, slope)
+                clip_parts.append(MoldPart(
+                    f"Flange_Clip_{i+1:02d}_{position_name}", clip,
+                    (radial[0], 0.0, radial[2])
+                ))
+
+        # Base retaining clips wrap the projecting base/wall clamping lip.
+        # Their channel depth is the existing 5 mm lip projection plus room
+        # for the outside wall; the jaws capture the underside of the base
+        # and the top of the short wall lip.
+        # Place exactly two base clips on each wall panel, at one-third and
+        # two-thirds of that panel's angular span.  Do not place them on the
+        # seam angles: those positions are occupied by the separate flange
+        # clips above, which was making the base clips appear in the flanges.
+        base_clip_angles = []
+        ordered_seams = sorted(float(a) % (2.0 * math.pi) for a in seam_angles)
+        for wall_index, wall_start in enumerate(ordered_seams):
+            wall_end = (ordered_seams[(wall_index + 1) % len(ordered_seams)]
+                        if wall_index + 1 < len(ordered_seams)
+                        else ordered_seams[0] + 2.0 * math.pi)
+            wall_span = wall_end - wall_start
+            base_clip_angles.extend((
+                (wall_start + wall_span / 3.0) % (2.0 * math.pi),
+                (wall_start + 2.0 * wall_span / 3.0) % (2.0 * math.pi),
+            ))
+
+        for i, angle in enumerate(base_clip_angles):
+            outer_r = wall_outer_radius(profile, angle, clearance, wall) + CLIP_LIP_WIDTH
+            lip_t_local = max(0.8, min(CLIP_LIP_THICKNESS, actual_base - 0.5))
+            # Local X is radial, Y vertical and Z tangential.  The spine sits
+            # just outside the lip; upper and lower jaws form an open C clip.
+            jaw_depth = (CLIP_LIP_WIDTH + 0.8) * 0.5
+            radial_mid = outer_r - jaw_depth/2.0 + 0.2
+            stack_bottom = base_bottom - 1.8
+            stack_top = base_top + lip_t_local + 1.8
+            boxes = [
+                ([clip_wall, stack_top-stack_bottom, clip_width],
+                 [jaw_depth/2.0, (stack_top+stack_bottom)/2.0, 0.0]),
+                ([jaw_depth, clip_wall, clip_width],
+                 [0.0, base_bottom-clip_wall/2.0, 0.0]),
+                ([jaw_depth, clip_wall, clip_width],
+                 [0.0, base_top+lip_t_local+clip_wall/2.0, 0.0]),
+            ]
+            radial = np.array([math.sin(angle), 0.0, math.cos(angle)])
+            tangent = np.array([math.cos(angle), 0.0, -math.sin(angle)])
+            centre = radial * radial_mid + np.array([0.0, 0.0, 0.0])
+            clip = oriented_clip_mesh(boxes, radial, tangent, centre)
+            clip_parts.append(MoldPart(f"Base_Clip_{i+1:02d}", clip,
+                                       (radial[0], 0.0, radial[2])))
 
         # The plug is the untouched source model (no pin holes).
         plug=src.copy()
 
         # Align all mould parts to the build plate.
-        all_meshes=[base_mesh]+[p.mesh for p in parts]
+        all_meshes=[base_mesh]+[p.mesh for p in parts]+[p.mesh for p in clip_parts]
         lowest=min(float(m.bounds[0,1]) for m in all_meshes)
         # Put the actual underside of the mould base exactly on the preview
         # build-plate grid (Z=0 after the Y-up -> Z-up preview rotation).
@@ -1588,6 +1997,10 @@ class MoldGenerator:
             m.apply_translation([0, self.lift_y, 0])
         if core_mesh is not None:
             core_mesh.apply_translation([0, self.lift_y, 0])
+
+        # Keep retaining clips in their designed positions on the mould for the
+        # generator preview. The clips-only export arranges copies on a build
+        # plate in the browser; do not rotate or translate these source meshes.
 
         # Place the duck/plug at the top of the base.  The base underside is
         # on the build-plate grid, so its top is exactly `base` millimetres
@@ -1601,7 +2014,9 @@ class MoldGenerator:
         # validating that the plug is above the base rather than intersecting.
         self.plug = plug
         self.plug_base_clearance = float(plug.bounds[0, 1] - (base_top + self.lift_y))
-        self.parts=[MoldPart("Mold_Base",base_mesh)]+parts
+        # Keep the 6 mm retaining clips as individual parts in their original
+        # mould positions. The clips-only export makes a separate bed layout.
+        self.parts=[MoldPart("Mold_Base",base_mesh)]+parts+clip_parts
         if core_mesh is not None:
             # Core lifts straight up out of the mould when exploded.
             self.parts.append(MoldPart("Mold_Core",core_mesh,(0.0,1.0,0.0)))
